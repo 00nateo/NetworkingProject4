@@ -14,9 +14,41 @@
 #
 import socket
 import sys
+import time
 
 from stp import (ACK, DATA, DATA_SIZE, FIN, MAX_PACKET, log, log_completed,
                  log_recv_ack, log_send_data, make_packet, parse_packet)
+
+
+RTO = 0.3 #retransmission timeout in seconds
+MAX_FIN_TRIES = 15 #give up on the FIN after this many attempts
+
+# wait for up to RTO for an ACK carrying expected_ack
+# returns true if the right ACK arrived and FALSE if the timer ran out, skip corrupted packs and non-ack packes and old duplicate ACKS
+
+def wait_for_ack(sock, expected_ack):
+    deadline = time.monotonic() + RTO
+    while True :
+        time_left = deadline - time.monotonic()
+        if time_left <= 0:
+            return False
+        sock.settimeout(time_left)
+        try:
+            raw, _  = sock.recvfrom(MAX_PACKET)
+        except socket.timeout:
+            return False
+        except ConnectionRefusedError:
+            #nobody is listening on the other end
+            return False
+        ack = parse_packet(raw)
+        if ack is None:
+            log("[recv corrupt packet]")
+            continue
+        if ack.type != ACK:
+            continue
+        log_recv_ack(ack.seq)
+        if ack.seq == expected_ack:
+            return True
 
 
 def main():
@@ -37,18 +69,27 @@ def main():
             break
 
         packet = make_packet(DATA, offset, chunk)
+        expected_ack = offset + len(chunk)
         sock.sendto(packet, dest)
         log_send_data(offset, len(chunk))
 
         # Wait for the ACK of this packet.
         # TODO: this loop must survive lost packets (retransmit on timeout),
         #       duplicate/old ACKs, corrupted ACKs and delayed ACKs.
-        raw, _ = sock.recvfrom(MAX_PACKET)
-        ack = parse_packet(raw)
-        if ack is None or ack.type != ACK:
-            log("[recv corrupt packet]")
-            continue                            # BUG on purpose: chunk is never resent
-        log_recv_ack(ack.seq)
+        acked = wait_for_ack(sock,expected_ack)
+        while not acked:
+            log("[timeout] resending %d" % offset)
+            sock.sendto(packet,dest)
+            log_send_data(offset,len(chunk))
+            acked = wait_for_ack(sock,expected_ack)
+
+        # raw, _ = sock.recvfrom(MAX_PACKET)
+        # ack = parse_packet(raw)
+        # if ack is None or ack.type != ACK:
+        #     log("[recv corrupt packet]")
+        #     continue                            # BUG on purpose: chunk is never resent
+        # log_recv_ack(ack.seq)
+
 
         offset += len(chunk)
 
@@ -57,6 +98,15 @@ def main():
     #       (give up after a reasonable number of tries; the receiver may have
     #       already finished and exited).
     sock.sendto(make_packet(FIN, offset), dest)
+    fin_tries = 1
+    fin_acked = wait_for_ack(sock,offset)
+    while not fin_acked:
+        if fin_tries >= MAX_FIN_TRIES:
+            log("[fin not acknowledged]")
+            break
+        sock.sendto(make_packet(FIN,offset), dest)
+        fin_tries = fin_tries + 1
+        fin_acked = wait_for_ack(sock, offset)
 
     log_completed()
     sys.exit(0)

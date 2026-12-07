@@ -1,8 +1,6 @@
-CS 4254 Fall 2026 -- Project 4: Simple Transport Protocol
-Group number:
-Members (name, PID):
-
-(Replace this template with your own README -- plain text, about one page.)
+Project 4: Simple Transport Protocol
+Nate Obcemea (nateo)
+Denis Melara (denismel)
 
 1. High-level approach
    How does your sender decide when to retransmit?  How does your receiver

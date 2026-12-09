@@ -41,10 +41,14 @@ def main():
             #       (pkt.seq == expected).  Duplicates and old packets must be
             #       IGNORED -- but still ACKed, because your previous ACK may
             #       have been lost.
-            out.write(pkt.payload)
-            out.flush()
-            log_recv_data(pkt.seq, len(pkt.payload), True)
-            expected = pkt.seq + len(pkt.payload)
+            if pkt.seq == expected:
+                #next byte needed
+                out.write(pkt.payload)
+                out.flush()
+                log_recv_data(pkt.seq, len(pkt.payload), True)
+                expected = pkt.seq + len(pkt.payload)
+            else:
+                log_recv_data(pkt.seq, len(pkt.payload), False)
             sock.sendto(make_packet(ACK, expected), addr)
 
         elif pkt.type == FIN:
@@ -52,6 +56,22 @@ def main():
             #       may be lost, so keep answering repeated FINs for a little
             #       while (e.g. until ~2 seconds pass with no packets), then exit.
             #       Also make sure the FIN really comes after all the data.
+            sock.sendto(make_packet(ACK, expected), addr)
+            sock.settimeout(2.0)
+            while True:
+                try:
+                    raw, addr2 = sock.recvfrom(MAX_PACKET)
+                except socket.timeout:
+                    break
+                pkt2 = parse_packet(raw)
+                if pkt2 is None:
+                    continue
+                if pkt2.type == FIN:
+                    sock.sendto(make_packet(ACK, expected), addr2)
+                elif pkt2.type == DATA:
+                    sock.sendto(make_packet(ACK, expected), addr2)
+
+                
             log_completed()
             sys.exit(0)
 

@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
-#
-# CS 4254 Fall 2026 -- Project 4: Simple Transport Protocol
-# 4254send.py -- STARTER CODE
+# CS 4254 Project 4: Simple Transport Protocol sender
 #
 # Usage:  python3 4254send.py <recv_host>:<recv_port>  < input
-#
-# What this starter does: reads STDIN in DATA_SIZE chunks and sends them one at
-# a time, waiting for each ACK before sending the next.  It works ONLY on a
-# perfect network: one lost, duplicated, delayed or corrupted packet and it
-# hangs or breaks.  Your job is to make it reliable (stop-and-wait ARQ).
-#
-# Look for the TODO comments.
-#
+
 import socket
 import sys
 import time
@@ -20,25 +11,24 @@ from stp import (ACK, DATA, DATA_SIZE, FIN, MAX_PACKET, log, log_completed,
                  log_recv_ack, log_send_data, make_packet, parse_packet)
 
 
-RTO = 0.3 #retransmission timeout in seconds
-MAX_FIN_TRIES = 15 #give up on the FIN after this many attempts
+RTO = 0.3           # retransmission timeout in seconds
+MAX_FIN_TRIES = 15  # give up on the FIN after this many attempts
 
-# wait for up to RTO for an ACK carrying expected_ack
-# returns true if the right ACK arrived and FALSE if the timer ran out, skip corrupted packs and non-ack packes and old duplicate ACKS
 
 def wait_for_ack(sock, expected_ack):
+    # Wait up to RTO for an ACK carrying expected_ack, skipping corrupt, non-ACK and old ACK packets
     deadline = time.monotonic() + RTO
-    while True :
+    while True:
         time_left = deadline - time.monotonic()
         if time_left <= 0:
             return False
         sock.settimeout(time_left)
         try:
-            raw, _  = sock.recvfrom(MAX_PACKET)
+            raw, _ = sock.recvfrom(MAX_PACKET)
         except socket.timeout:
             return False
         except ConnectionRefusedError:
-            #nobody is listening on the other end
+            # nobody is listening on the other end
             return False
         ack = parse_packet(raw)
         if ack is None:
@@ -58,11 +48,8 @@ def main():
     dest = (host, int(port))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    # TODO: use a timeout so a lost packet doesn't block you forever, e.g.
-    #       sock.settimeout(<retransmission timeout in seconds>)
-    #       and catch socket.timeout around sock.recvfrom().
 
-    offset = 0                                  # byte offset of the next new data
+    offset = 0  # byte offset of the next new data
     while True:
         chunk = sys.stdin.buffer.read(DATA_SIZE)
         if not chunk:
@@ -73,40 +60,29 @@ def main():
         sock.sendto(packet, dest)
         log_send_data(offset, len(chunk))
 
-        # Wait for the ACK of this packet.
-        # TODO: this loop must survive lost packets (retransmit on timeout),
-        #       duplicate/old ACKs, corrupted ACKs and delayed ACKs.
-        acked = wait_for_ack(sock,expected_ack)
+        # Resend the same packet until its ACK arrives
+        acked = wait_for_ack(sock, expected_ack)
         while not acked:
             log("[timeout] resending %d" % offset)
-            sock.sendto(packet,dest)
-            log_send_data(offset,len(chunk))
-            acked = wait_for_ack(sock,expected_ack)
-
-        # raw, _ = sock.recvfrom(MAX_PACKET)
-        # ack = parse_packet(raw)
-        # if ack is None or ack.type != ACK:
-        #     log("[recv corrupt packet]")
-        #     continue                            # BUG on purpose: chunk is never resent
-        # log_recv_ack(ack.seq)
-
+            sock.sendto(packet, dest)
+            log_send_data(offset, len(chunk))
+            acked = wait_for_ack(sock, expected_ack)
 
         offset += len(chunk)
 
-    # Tell the receiver we are done.
-    # TODO: the FIN can be lost too -- retransmit it until it is acknowledged
-    #       (give up after a reasonable number of tries; the receiver may have
-    #       already finished and exited).
-    sock.sendto(make_packet(FIN, offset), dest)
+    # The FIN is ACKed with offset + 1 so a late ACK of the last data packet can't end the transfer
+    fin_packet = make_packet(FIN, offset)
+    fin_ack_value = offset + 1
+    sock.sendto(fin_packet, dest)
     fin_tries = 1
-    fin_acked = wait_for_ack(sock,offset)
+    fin_acked = wait_for_ack(sock, fin_ack_value)
     while not fin_acked:
         if fin_tries >= MAX_FIN_TRIES:
             log("[fin not acknowledged]")
             break
-        sock.sendto(make_packet(FIN,offset), dest)
+        sock.sendto(fin_packet, dest)
         fin_tries = fin_tries + 1
-        fin_acked = wait_for_ack(sock, offset)
+        fin_acked = wait_for_ack(sock, fin_ack_value)
 
     log_completed()
     sys.exit(0)
